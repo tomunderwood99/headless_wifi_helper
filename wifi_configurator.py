@@ -70,7 +70,7 @@ INITIAL_WIFI_CLIENT_WAIT_SECONDS = 30
 # Same, but when saved profile(s) exist. After a power cut the Pi usually boots
 # before the router, so give the router several minutes to come back before
 # opening the portal. Env: SAVED_PROFILE_WAIT_SECONDS.
-SAVED_PROFILE_WAIT_SECONDS = _env_int("SAVED_PROFILE_WAIT_SECONDS", 300)
+SAVED_PROFILE_WAIT_SECONDS = _env_int("SAVED_PROFILE_WAIT_SECONDS", 180)
 
 # During that wait, how often to actively retry the saved profiles (in
 # addition to NetworkManager's own autoconnect).
@@ -81,7 +81,7 @@ WIFI_POLL_INTERVAL_SECONDS = 3
 
 # While the portal is up (and saved profiles exist): how often the watcher
 # considers tearing the AP down to retry them. Env: PORTAL_RETRY_INTERVAL_SECONDS.
-PORTAL_RETRY_INTERVAL_SECONDS = _env_int("PORTAL_RETRY_INTERVAL_SECONDS", 300)
+PORTAL_RETRY_INTERVAL_SECONDS = _env_int("PORTAL_RETRY_INTERVAL_SECONDS", 120)
 
 # The portal must have seen no HTTP request for this long before a retry.
 PORTAL_IDLE_BEFORE_RETRY_SECONDS = 180
