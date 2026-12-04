@@ -49,6 +49,14 @@ class WifiNetwork:
     security: str  # e.g. "WPA2", "--" for open networks
 
 
+@dataclass(frozen=True)
+class SavedProfile:
+    """A saved NetworkManager Wi-Fi *client* profile (never AP / Hotspot)."""
+
+    name: str
+    priority: int
+
+
 def _run_nmcli(args: List[str], timeout: int = NMCLI_TIMEOUT_SECONDS) -> subprocess.CompletedProcess:
     """Run an nmcli command and return the CompletedProcess.
 
@@ -67,6 +75,34 @@ def _run_nmcli(args: List[str], timeout: int = NMCLI_TIMEOUT_SECONDS) -> subproc
     )
 
 
+def _profile_mode(name: str) -> Optional[str]:
+    """Return the lowercased ``802-11-wireless.mode`` of profile ``name``.
+
+    Returns ``None`` if nmcli could not be run / the profile could not be read,
+    and ``""`` if the profile was read but reports no mode.
+    """
+    try:
+        mode_result = _run_nmcli(
+            ["-t", "-f", "802-11-wireless.mode", "connection", "show", name],
+            timeout=10,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.debug("Could not read Wi-Fi mode for %s: %s", name, exc)
+        return None
+
+    # With a single `-f` field, nmcli often prints just the value (no key prefix).
+    mode = ""
+    raw_lines = [ln.strip() for ln in mode_result.stdout.splitlines() if ln.strip()]
+    if len(raw_lines) == 1 and ":" not in raw_lines[0]:
+        mode = raw_lines[0].lower()
+    else:
+        for line in raw_lines:
+            if line.startswith("802-11-wireless.mode:"):
+                mode = line.split(":", 1)[1].strip().lower()
+                break
+    return mode
+
+
 def wifi_station_connected(interface: str = "wlan0") -> bool:
     """Return True if ``interface`` is associated as a Wi-Fi *client* (STA).
 
@@ -80,7 +116,7 @@ def wifi_station_connected(interface: str = "wlan0") -> bool:
     """
     try:
         result = _run_nmcli(["device", "show", interface], timeout=10)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         logger.debug("nmcli device show %s failed: %s", interface, exc)
         return False
 
@@ -103,25 +139,9 @@ def wifi_station_connected(interface: str = "wlan0") -> bool:
     if not conn_val or conn_val == "--":
         return False
 
-    try:
-        mode_result = _run_nmcli(
-            ["-t", "-f", "802-11-wireless.mode", "connection", "show", conn_val],
-            timeout=10,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        logger.debug("Could not read Wi-Fi mode for %s: %s", conn_val, exc)
+    mode = _profile_mode(conn_val)
+    if mode is None:
         return False
-
-    # With a single `-f` field, nmcli often prints just the value (no key prefix).
-    mode = ""
-    raw_lines = [ln.strip() for ln in mode_result.stdout.splitlines() if ln.strip()]
-    if len(raw_lines) == 1 and ":" not in raw_lines[0]:
-        mode = raw_lines[0].lower()
-    else:
-        for line in raw_lines:
-            if line.startswith("802-11-wireless.mode:"):
-                mode = line.split(":", 1)[1].strip().lower()
-                break
     if mode == "ap":
         return False
     if not mode:
@@ -218,6 +238,159 @@ def _split_terse(line: str) -> List[str]:
     return parts
 
 
+def list_saved_wifi_profiles() -> List[SavedProfile]:
+    """Return saved NetworkManager Wi-Fi **client** profiles, best priority first.
+
+    Excludes AP-mode profiles and this helper's own ``Hotspot`` profile. No
+    profile-id prefix is assumed: profiles created elsewhere (e.g. by Raspberry
+    Pi Imager) are valid saved networks too. Returns ``[]`` if nmcli fails.
+    """
+    # Imported lazily: ap_manager imports this module at import time.
+    from network import ap_manager
+
+    try:
+        result = _run_nmcli(
+            ["-t", "-f", "NAME,TYPE,AUTOCONNECT-PRIORITY", "connection", "show"],
+            timeout=15,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("Could not list saved connections: %s", exc)
+        return []
+
+    profiles: List[SavedProfile] = []
+    for line in result.stdout.splitlines():
+        parts = _split_terse(line)
+        if len(parts) < 3:
+            continue
+        name, conn_type, priority_raw = parts[0], parts[1].strip(), parts[2].strip()
+        if conn_type != "802-11-wireless":
+            continue
+        if name == ap_manager.HOTSPOT_CONNECTION_NAME:
+            continue
+        # If the mode can't be read (None) we keep the profile: wrongly
+        # skipping a real saved network is worse than one failed `up` attempt.
+        if _profile_mode(name) == "ap":
+            continue
+        try:
+            priority = int(priority_raw)
+        except ValueError:
+            priority = 0
+        profiles.append(SavedProfile(name=name, priority=priority))
+
+    # sorted() is stable, so equal priorities keep nmcli's listing order.
+    return sorted(profiles, key=lambda p: p.priority, reverse=True)
+
+
+def has_saved_wifi_profiles() -> bool:
+    """Return True if at least one saved Wi-Fi client profile exists."""
+    return bool(list_saved_wifi_profiles())
+
+
+def enable_autoconnect(interface: str = "wlan0") -> None:
+    """Re-enable NetworkManager autoconnect on ``interface`` (best effort).
+
+    ``nmcli device disconnect`` (used when preparing the hotspot) blocks
+    autoconnect on the device until this is run. Errors are logged and ignored.
+    """
+    try:
+        _run_nmcli(["device", "set", interface, "autoconnect", "yes"], timeout=10)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.warning("Could not re-enable autoconnect on %s: %s", interface, exc)
+
+
+def _nmcli_ok(args: List[str], timeout: int) -> bool:
+    """Run nmcli, returning True on success and False on any failure (never raises)."""
+    try:
+        _run_nmcli(args, timeout=timeout)
+        return True
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.debug("nmcli %s failed: %s", " ".join(args), exc)
+        return False
+
+
+def try_connect_saved_profiles(
+    interface: str = "wlan0",
+    per_profile_timeout: int = 30,
+    budget_seconds: Optional[float] = None,
+    scan_settle_seconds: float = 5,
+) -> bool:
+    """Actively try to bring up saved Wi-Fi profiles on ``interface``.
+
+    Steps: radio on + device autoconnect on, rescan, then ``connection up`` for
+    each saved profile in priority order, stopping at the first that gets
+    ``interface`` associated as a client. Returns ``wifi_station_connected()``.
+
+    If ``budget_seconds`` is given, the whole scan/try cycle is repeated until
+    that time budget is used up (used by the portal retry, where the AP is
+    down while we try). Otherwise a single pass is made.
+
+    Never raises, and never deletes or modifies any profile.
+    """
+    deadline = None if budget_seconds is None else time.monotonic() + budget_seconds
+    profiles = list_saved_wifi_profiles()
+    if not profiles:
+        logger.info("No saved Wi-Fi profiles to try.")
+        return wifi_station_connected(interface=interface)
+
+    _nmcli_ok(["radio", "wifi", "on"], timeout=10)
+    _nmcli_ok(["device", "set", interface, "autoconnect", "yes"], timeout=10)
+
+    while True:
+        # The AP may be down, in which case scans can fail; that's fine.
+        _nmcli_ok(["device", "wifi", "rescan", "ifname", interface], timeout=15)
+        if scan_settle_seconds > 0:
+            time.sleep(scan_settle_seconds)
+
+        for profile in profiles:
+            timeout = per_profile_timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 1:
+                    break
+                timeout = max(1, min(per_profile_timeout, int(remaining)))
+            logger.info("Trying saved Wi-Fi profile %r on %s...", profile.name, interface)
+            up_ok = _nmcli_ok(
+                ["-w", str(timeout), "connection", "up", "id", profile.name, "ifname", interface],
+                timeout=timeout + 10,
+            )
+            if up_ok and wifi_station_connected(interface=interface):
+                logger.info("Connected to saved Wi-Fi profile %r.", profile.name)
+                return True
+            logger.info("Saved Wi-Fi profile %r did not connect.", profile.name)
+
+        if deadline is None or deadline - time.monotonic() <= scan_settle_seconds + 5:
+            break
+
+    return wifi_station_connected(interface=interface)
+
+
+def fix_autoconnect_retries() -> None:
+    """Set ``connection.autoconnect-retries`` to 0 on saved profiles that lack it.
+
+    0 means "retry indefinitely" in NetworkManager, so a slow router can't
+    permanently exhaust NM's retries (default 4) on an already-deployed
+    profile. Touches that one property only; best effort, never raises.
+    """
+    for profile in list_saved_wifi_profiles():
+        try:
+            current = _run_nmcli(
+                ["-g", "connection.autoconnect-retries", "connection", "show", profile.name],
+                timeout=10,
+            ).stdout.strip()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            logger.debug("Could not read autoconnect-retries for %r: %s", profile.name, exc)
+            continue
+        if current == "0":
+            continue
+        logger.info(
+            "Setting connection.autoconnect-retries=0 on %r (was %r).", profile.name, current
+        )
+        _nmcli_ok(
+            ["connection", "modify", profile.name, "connection.autoconnect-retries", "0"],
+            timeout=15,
+        )
+
+
 def save_wifi_profile_for_reboot(ssid: str, password: Optional[str]) -> tuple[bool, str]:
     """Persist a Wi-Fi profile for **after reboot** without activating it now.
 
@@ -274,6 +447,11 @@ def save_wifi_profile_for_reboot(ssid: str, password: Optional[str]) -> tuple[bo
         # Hotspot profile from this session is gone.
         "connection.autoconnect-priority",
         "100",
+        # 0 = retry indefinitely. NM's default (global, typically 4) would stop
+        # auto-connecting after a few failures, e.g. when the Pi boots before
+        # the router after a power cut.
+        "connection.autoconnect-retries",
+        "0",
     ]
     if password:
         args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]

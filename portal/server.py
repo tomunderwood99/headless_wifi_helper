@@ -15,6 +15,7 @@ import logging
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -107,6 +108,19 @@ def create_app(
     app.config["STATUS"] = _initial_status()
     app.config["STATUS_LOCK"] = threading.Lock()
     app.config["ON_SUCCESS"] = on_success
+    # Activity / state signals read by the orchestrator's retry watcher
+    # (wifi_configurator.py). Guarded by STATUS_LOCK.
+    #   LAST_REQUEST_TS: time.monotonic() of the most recent HTTP request
+    #       (captive-portal probes from phones count, which is intended).
+    #   USER_SAVED_CREDENTIALS: set once a Wi-Fi profile was saved from the
+    #       portal; a reboot is expected, so the watcher must never intervene.
+    app.config["LAST_REQUEST_TS"] = time.monotonic()
+    app.config["USER_SAVED_CREDENTIALS"] = False
+
+    @app.before_request
+    def record_activity() -> None:
+        with app.config["STATUS_LOCK"]:
+            app.config["LAST_REQUEST_TS"] = time.monotonic()
 
     @app.after_request
     def add_captive_portal_headers(response: Response) -> Response:
@@ -246,6 +260,11 @@ def _attempt_connection(app: Flask, ssid: str, password: str, api_key: str) -> N
                 "message": message,
             }
         return
+
+    # The profile is saved and the user is expected to press Reboot: tell the
+    # orchestrator's retry watcher to stay out of the way from here on.
+    with app.config["STATUS_LOCK"]:
+        app.config["USER_SAVED_CREDENTIALS"] = True
 
     if api_key:
         try:

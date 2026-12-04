@@ -9,6 +9,13 @@ Wants=NetworkManager.service
 Before=network-online.target
 
 [Service]
+# Type=simple: systemd considers the unit started as soon as the process is
+# launched, so `Before=network-online.target` above does NOT actually hold
+# downstream services back while the portal is up (they start in parallel).
+# `systemctl is-active` reports "active" for the whole portal/retry lifetime.
+# Type=oneshot would instead wait for this process to exit (state "activating")
+# and really block network-online.target until Wi-Fi is up. See README →
+# Service type.
 Type=simple
 User=root
 Group=root
@@ -31,6 +38,13 @@ Environment=AP_SSID=PiWifiSetup
 Environment=AP_PASSWORD=setupwifi
 # Uncomment if `nmcli device wifi hotspot` fails on Pi (regulatory / hostapd):
 # Environment=WIFI_REGDOMAIN=US
+#
+# Optional: how long to keep waiting for a saved Wi-Fi network (e.g. router
+# still booting after a power cut) before opening the portal. Default 300.
+# Environment=SAVED_PROFILE_WAIT_SECONDS=300
+# Optional: while the portal is up and idle, how often (seconds) to take the
+# AP down and retry saved networks in the background. Default 300.
+# Environment=PORTAL_RETRY_INTERVAL_SECONDS=300
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/pi/headless_wifi_helper/venv/bin/python wifi_configurator.py
 # Don't restart on failure: if the portal crashes mid-flow, an automatic

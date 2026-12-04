@@ -28,6 +28,8 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from network import connectivity
+
 logger = logging.getLogger(__name__)
 
 # Subnet handed out by nmcli hotspot mode. This is the documented default.
@@ -184,6 +186,27 @@ def _start_dns_redirector(state: APState) -> None:
         state.dnsmasq_pid_file = None
 
 
+def _port80_rule(action: str) -> list[str]:
+    """Return the iptables argv for our PREROUTING DNAT rule (``-A``/``-C``/``-D``)."""
+    return [
+        "iptables",
+        "-t",
+        "nat",
+        action,
+        "PREROUTING",
+        "-i",
+        AP_INTERFACE,
+        "-p",
+        "tcp",
+        "--dport",
+        "80",
+        "-j",
+        "DNAT",
+        "--to-destination",
+        f"{AP_GATEWAY_IP}:80",
+    ]
+
+
 def _enable_port80_redirect(state: APState) -> None:
     """Redirect incoming TCP/80 on wlan0 to the Flask portal.
 
@@ -191,30 +214,22 @@ def _enable_port80_redirect(state: APState) -> None:
     other hosts (e.g. captive.apple.com) that resolve via our DNS spoof to
     192.168.4.1. The PREROUTING DNAT rule guarantees they land on the portal
     regardless of the Host header they used.
+
+    The rule is only appended if ``-C`` says it isn't already present, so
+    calling ``setup_ap()`` repeatedly (portal retry loop) or after a crashed
+    run never stacks duplicate rules.
     """
     if not shutil.which("iptables"):
         logger.warning("iptables is not installed; captive portal redirect skipped.")
         return
     try:
-        _run(
-            [
-                "iptables",
-                "-t",
-                "nat",
-                "-A",
-                "PREROUTING",
-                "-i",
-                AP_INTERFACE,
-                "-p",
-                "tcp",
-                "--dport",
-                "80",
-                "-j",
-                "DNAT",
-                "--to-destination",
-                f"{AP_GATEWAY_IP}:80",
-            ]
-        )
+        already = _run(_port80_rule("-C"), check=False, timeout=10)
+        if already.returncode == 0:
+            logger.debug("iptables port-80 redirect already present; not adding a duplicate.")
+            # We now own the (pre-existing) rule so teardown removes it.
+            state.iptables_rule_active = True
+            return
+        _run(_port80_rule("-A"))
         state.iptables_rule_active = True
     except subprocess.CalledProcessError as exc:
         logger.warning("iptables redirect failed: %s", (exc.stderr or "").strip())
@@ -225,26 +240,7 @@ def _disable_port80_redirect(state: APState) -> None:
         return
     # Mirror the -A above with -D to remove only our rule. Errors are tolerated
     # since the rule may already be gone (e.g. after a reboot of NM).
-    _run(
-        [
-            "iptables",
-            "-t",
-            "nat",
-            "-D",
-            "PREROUTING",
-            "-i",
-            AP_INTERFACE,
-            "-p",
-            "tcp",
-            "--dport",
-            "80",
-            "-j",
-            "DNAT",
-            "--to-destination",
-            f"{AP_GATEWAY_IP}:80",
-        ],
-        check=False,
-    )
+    _run(_port80_rule("-D"), check=False)
     state.iptables_rule_active = False
 
 
@@ -279,7 +275,14 @@ def setup_ap(ssid: str, password: str, interface: str = AP_INTERFACE) -> APState
 
     state = APState()
     logger.info("Starting hotspot SSID=%s on %s", ssid, interface)
-    _start_hotspot(ssid=ssid, password=password, interface=interface)
+    try:
+        _start_hotspot(ssid=ssid, password=password, interface=interface)
+    except BaseException:
+        # _prepare_interface_for_hotspot ran `nmcli device disconnect`, which
+        # blocks autoconnect; undo that so NM can rejoin a saved network.
+        _run(["nmcli", "connection", "delete", HOTSPOT_CONNECTION_NAME], check=False, timeout=15)
+        connectivity.enable_autoconnect(interface)
+        raise
     state.hotspot_active = True
 
     # Give NM a beat to actually finish bringing the AP online before we try
@@ -305,3 +308,24 @@ def teardown_ap(state: APState) -> None:
         # for the next boot; the configurator will recreate it on demand.
         _run(["nmcli", "connection", "delete", HOTSPOT_CONNECTION_NAME], check=False)
         state.hotspot_active = False
+        # `_prepare_interface_for_hotspot` ran `nmcli device disconnect`, which
+        # blocks autoconnect on the device. Undo that so NetworkManager can
+        # rejoin a saved network (best effort, never raises).
+        connectivity.enable_autoconnect(AP_INTERFACE)
+
+
+def ap_has_clients(interface: str = AP_INTERFACE) -> bool:
+    """Return True if any station is associated to our AP on ``interface``.
+
+    Parses ``iw dev <iface> station dump`` (one ``Station <mac> ...`` line per
+    client). Fails safe: if ``iw`` is missing or errors, returns True (assume
+    someone is connected) so the portal is never torn down on a guess.
+    """
+    if not shutil.which("iw"):
+        return True
+    try:
+        result = _run(["iw", "dev", interface, "station", "dump"], check=True, timeout=10)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        logger.debug("iw station dump failed (%s); assuming a client is connected.", exc)
+        return True
+    return any(line.startswith("Station") for line in result.stdout.splitlines())
