@@ -9,14 +9,13 @@ Wants=NetworkManager.service
 Before=network-online.target
 
 [Service]
-# Type=simple: systemd considers the unit started as soon as the process is
-# launched, so `Before=network-online.target` above does NOT actually hold
-# downstream services back while the portal is up (they start in parallel).
-# `systemctl is-active` reports "active" for the whole portal/retry lifetime.
-# Type=oneshot would instead wait for this process to exit (state "activating")
-# and really block network-online.target until Wi-Fi is up. See README →
+# Type=oneshot: systemd waits for this process to EXIT before the start job
+# finishes, so `Before=network-online.target` above really does hold
+# network-online.target (and everything After= it) until Wi-Fi is up or the
+# user presses Reboot in the portal. `systemctl is-active` shows "activating"
+# the whole time. (Type=simple would not block anything.) See README →
 # Service type.
-Type=simple
+Type=oneshot
 User=root
 Group=root
 WorkingDirectory=/home/pi/headless_wifi_helper
