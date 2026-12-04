@@ -39,11 +39,11 @@ Environment=AP_PASSWORD=setupwifi
 # Environment=WIFI_REGDOMAIN=US
 #
 # Optional: how long to keep waiting for a saved Wi-Fi network (e.g. router
-# still booting after a power cut) before opening the portal. Default 300.
-# Environment=SAVED_PROFILE_WAIT_SECONDS=300
+# still booting after a power cut) before opening the portal. Default 180.
+# Environment=SAVED_PROFILE_WAIT_SECONDS=180
 # Optional: while the portal is up and idle, how often (seconds) to take the
-# AP down and retry saved networks in the background. Default 300.
-# Environment=PORTAL_RETRY_INTERVAL_SECONDS=300
+# AP down and retry saved networks in the background. Default 120.
+# Environment=PORTAL_RETRY_INTERVAL_SECONDS=120
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/pi/headless_wifi_helper/venv/bin/python wifi_configurator.py
 # Don't restart on failure: if the portal crashes mid-flow, an automatic

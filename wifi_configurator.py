@@ -8,7 +8,7 @@ Flow:
      link skips the portal.
        * No saved profile (fresh device): short wait (30 s), then portal.
        * Saved profile(s) exist (e.g. after a power cut the Pi boots before the
-         router): wait much longer (default 5 min) and actively retry the saved
+         router): wait much longer (default 3 min) and actively retry the saved
          profiles every 30 s, so a slow router never opens the portal.
   3. If a client association is detected, exit cleanly so the rest of the boot
      continues normally and downstream services start.
@@ -68,8 +68,8 @@ def _env_int(name: str, default: int) -> int:
 INITIAL_WIFI_CLIENT_WAIT_SECONDS = 30
 
 # Same, but when saved profile(s) exist. After a power cut the Pi usually boots
-# before the router, so give the router several minutes to come back before
-# opening the portal. Env: SAVED_PROFILE_WAIT_SECONDS.
+# before the router, so give the router a few minutes (default 3) to come back
+# before opening the portal. The portal's background retry covers slower routers. Env: SAVED_PROFILE_WAIT_SECONDS.
 SAVED_PROFILE_WAIT_SECONDS = _env_int("SAVED_PROFILE_WAIT_SECONDS", 180)
 
 # During that wait, how often to actively retry the saved profiles (in
@@ -87,7 +87,7 @@ PORTAL_RETRY_INTERVAL_SECONDS = _env_int("PORTAL_RETRY_INTERVAL_SECONDS", 120)
 PORTAL_IDLE_BEFORE_RETRY_SECONDS = 180
 
 # Time budget per retry attempt (the AP is down while it runs).
-PORTAL_RETRY_CONNECT_SECONDS = 60
+PORTAL_RETRY_CONNECT_SECONDS = 30
 
 # ── AP credentials ──────────────────────────────────────────────────────────
 # These are the SSID and WPA2 passphrase of the temporary setup hotspot.
