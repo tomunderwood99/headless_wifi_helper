@@ -106,3 +106,25 @@ def test_port80_redirect_added_when_absent(monkeypatch):
     ap_manager._enable_port80_redirect(state)
     assert any("-A" in c for c in seen)
     assert state.iptables_rule_active is True
+
+
+def test_start_hotspot_disables_pmf_to_avoid_sae(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, check=True, timeout=30):
+        calls.append(list(cmd))
+        return _cp()
+
+    monkeypatch.setattr(ap_manager, "_run", fake_run)
+    monkeypatch.setattr(ap_manager, "_prepare_interface_for_hotspot", lambda iface: None)
+    monkeypatch.setattr(
+        ap_manager.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0)
+    )
+
+    ap_manager._start_hotspot("PiWifiSetup", "password1234", "wlan0")
+
+    modify = next(c for c in calls if c[:3] == ["nmcli", "connection", "modify"])
+    assert "802-11-wireless-security.pmf" in modify
+    assert modify[modify.index("802-11-wireless-security.pmf") + 1] == "disable"
+    # The profile must be re-activated after the modify for it to take effect.
+    assert calls.index(["nmcli", "connection", "up", ap_manager.HOTSPOT_CONNECTION_NAME]) > calls.index(modify)

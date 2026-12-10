@@ -1,7 +1,8 @@
 """Bring up and tear down a WiFi access point with a captive portal redirect.
 
 Strategy:
-  1. Use `nmcli device wifi hotspot` to create a WPA2-protected AP. NM brings
+  1. Use `nmcli device wifi hotspot` to create a WPA2-protected AP (PMF is
+     disabled so NM does not add SAE/WPA3 transition mode). NM brings
      up hostapd internally and manages a small DHCP server that hands out
      192.168.4.x leases on wlan0 (the AP gateway is 192.168.4.1).
   2. Run a *secondary* dnsmasq instance bound to wlan0 that returns
@@ -122,6 +123,13 @@ def _start_hotspot(ssid: str, password: str, interface: str) -> None:
     # nmcli's hotspot defaults to "shared" IPv4 method which gives us
     # 10.42.0.1 on some distros but 192.168.4.1 on Trixie's NM. Pin it
     # explicitly so the rest of the module can rely on AP_GATEWAY_IP.
+    #
+    # We also set ``pmf disable``: with ``key-mgmt wpa-psk`` NetworkManager
+    # (1.52 on Trixie) adds SAE to the AP's key management, producing a
+    # WPA2/WPA3 transition AP. Recent Raspberry Pi kernels/wpa_supplicant
+    # advertise SAE support, but the Pi's brcmfmac firmware cannot complete the
+    # SAE handshake in AP mode, so Apple clients (which prefer SAE) time out
+    # and never reach the password. Disabling PMF keeps the AP WPA2-PSK only.
     _run(
         [
             "nmcli",
@@ -132,10 +140,12 @@ def _start_hotspot(ssid: str, password: str, interface: str) -> None:
             "shared",
             "ipv4.addresses",
             f"{AP_GATEWAY_IP}/24",
+            "802-11-wireless-security.pmf",
+            "disable",
         ],
         check=False,
     )
-    # Re-apply the modified connection so the address change takes effect.
+    # Re-apply the modified connection so the address and PMF changes take effect.
     _run(["nmcli", "connection", "up", HOTSPOT_CONNECTION_NAME], check=False, timeout=30)
 
 

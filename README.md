@@ -86,6 +86,17 @@ Profiles saved from the portal use `connection.autoconnect-retries 0` (retry ind
 4. Pick a network, enter credentials, optionally paste an API key, hit **Save Credentials**.
 5. Click **Reboot Now**.
 
+## Troubleshooting
+
+**The hotspot is visible but phones/Macs can't join (timeout, "network could not be found", macOS error -3906).**
+On Raspberry Pi OS Trixie with recent updates (wpasupplicant `2:2.10-24+rpt1` or newer, kernel 6.18), NetworkManager can create the hotspot in WPA2/WPA3 transition mode (it adds SAE to `key_mgmt`). Apple devices prefer SAE, and the Pi's built-in Wi‑Fi firmware cannot complete SAE in AP mode, so the join never reaches the password step. The helper sets `802-11-wireless-security.pmf disable` on the `Hotspot` profile so the AP is WPA2‑PSK only. To confirm on the Pi while the hotspot is up:
+
+```
+journalctl -u NetworkManager -b | grep key_mgmt | tail -1
+```
+
+It should show `WPA-PSK WPA-PSK-SHA256` with no `SAE`. If you still see `SAE`, make sure you are running a version of the helper that includes this setting.
+
 ## Integration with other services
 
 Add to any service that should wait for WiFi:
